@@ -1,116 +1,239 @@
 import os
 from openai import OpenAI
+from typing import List, Dict
 
 
-def generate_extraction_plan(transcript_text: str, openai_client: OpenAI) -> str:
+def teacher_analyze_transcript(
+    transcript_text: str, openai_client: OpenAI, extracted_content: str = ""
+) -> Dict[str, str]:
     """
-    Step 1: Generate an extraction plan for the transcript.
-    Creates a structured plan identifying main topics, key points, important details,
-    specific excerpts to keep, and conclusions.
+    Teacher LLM: Analyzes the transcript and provides guidance on what should be extracted.
+    Identifies main topics and guides the extraction process to ensure all topics are covered.
 
     Args:
         transcript_text: The full transcript text
         openai_client: Initialized OpenAI client
+        extracted_content: Previously extracted content (for iterative refinement)
 
     Returns:
-        The extraction plan as a string
+        Dictionary with 'topics' (main topics identified) and 'guidance' (extraction guidance)
     """
-    extraction_plan_prompt = f"""You are an expert at analyzing video transcripts. Given the following transcript, create a structured plan to extract the main points and key information.
+    if extracted_content:
+        # Iterative refinement: teacher reviews what's been extracted and guides what's missing
+        teacher_prompt = f"""You are a teacher guiding a student to extract content from a video transcript. 
+The student has already extracted some content. Your job is to:
+1. Review what has been extracted
+2. Identify what main topics or important content is still missing
+3. Provide specific guidance on what else should be extracted
+4. Explicitly state if all main topics are now covered
+
+Original Transcript:
+{transcript_text}
+
+Already Extracted Content:
+{extracted_content}
+
+Please provide:
+1. A list of main topics that should be covered (identify any missing topics)
+2. Specific guidance on what content from the transcript should be extracted next
+3. Point out any redundancy that should be removed (same information repeated multiple times)
+4. Explicitly state: "ALL TOPICS ARE COVERED" if no important content is missing, or list what's missing
+
+Focus on extraction, NOT summarization. The goal is to keep the actual content but remove redundancy.
+IMPORTANT: If all main topics are covered, explicitly state "ALL TOPICS ARE COVERED" at the beginning of your response."""
+    else:
+        # Initial analysis: teacher identifies main topics and provides initial guidance
+        teacher_prompt = f"""You are a teacher guiding a student to extract content from a video transcript. 
+Your job is to analyze the transcript and provide guidance on what should be extracted.
 
 Transcript:
 {transcript_text}
 
-Please create a detailed plan that identifies:
-1. The main topics discussed
-2. Key points for each topic
-3. Important details or examples mentioned
-4. Specific excerpts or quotes that should be kept in the summary
-5. Any conclusions or takeaways
+Please provide:
+1. A comprehensive list of all main topics discussed in the transcript
+2. Specific guidance on what content should be extracted for each topic
+3. Identify any redundant or repeated information that should be consolidated
+4. Ensure we cover all main topics without summarizing - we want to extract the actual content but remove redundancy
 
-Format your plan as a clear, structured outline that can be used to create a comprehensive summary. Be specific about which excerpts from the transcript should be included."""
+Focus on extraction, NOT summarization. The goal is to keep the actual content but remove redundancy."""
 
-    extraction_plan_response = openai_client.chat.completions.create(
+    teacher_response = openai_client.chat.completions.create(
         model=os.environ.get("OPENAI_MODEL", "gpt-4.1"),
         messages=[
             {
                 "role": "system",
-                "content": "You are an expert content analyst who creates detailed extraction plans from video transcripts.",
+                "content": "You are an expert teacher who analyzes video transcripts and provides clear, structured guidance on extracting content. You focus on identifying main topics and ensuring comprehensive coverage without summarizing.",
             },
-            {"role": "user", "content": extraction_plan_prompt},
+            {"role": "user", "content": teacher_prompt},
         ],
         temperature=0.7,
     )
 
-    return extraction_plan_response.choices[0].message.content
+    teacher_guidance = teacher_response.choices[0].message.content
+
+    # Parse the response to extract topics and guidance
+    # The teacher response should contain both topics and guidance
+    return {"guidance": teacher_guidance, "raw_response": teacher_guidance}
 
 
-def generate_summary(transcript_text: str, extraction_plan: str, openai_client: OpenAI) -> str:
+def student_extract_content(transcript_text: str, teacher_guidance: str, openai_client: OpenAI) -> str:
     """
-    Step 2: Generate a summary based on the extraction plan.
-    Creates a comprehensive, well-structured summary that follows the extraction plan.
+    Student: Extracts content from the transcript based on teacher's guidance.
+    Removes redundancy but keeps actual content (does not summarize).
 
     Args:
         transcript_text: The full transcript text
-        extraction_plan: The extraction plan from step 1
+        teacher_guidance: Guidance from the teacher LLM
         openai_client: Initialized OpenAI client
 
     Returns:
-        The generated summary as a string
+        Extracted content as a string (redundancy removed, but not summarized)
     """
-    summary_prompt = f"""Based on the following transcript and extraction plan, create a comprehensive, well-structured summary that captures all the main points and key information.
+    student_prompt = f"""You are a student extracting content from a video transcript based on your teacher's guidance.
 
-Extraction Plan:
-{extraction_plan}
+Teacher's Guidance:
+{teacher_guidance}
 
-Transcript:
+Original Transcript:
 {transcript_text}
 
-Please create a clear, concise summary that:
-- Follows the extraction plan you created
-- Covers all main topics discussed
-- Includes key points and important details
-- Incorporates the specific excerpts identified in the plan
-- Is well-organized and easy to read
-- Maintains the essential information while being concise"""
+Your task:
+1. Extract content based on the teacher's guidance
+2. Remove redundancy - if the same information appears multiple times, keep only the best/most complete version
+3. DO NOT summarize - keep the actual content, just remove duplicates and redundancy
+4. Organize the extracted content by main topics
+5. Preserve important details, examples, and specific information
+6. Keep the content in a natural, readable format
 
-    summary_response = openai_client.chat.completions.create(
+Remember: You are EXTRACTING and DEDUPLICATING, not summarizing. Keep the actual content but remove redundancy."""
+
+    student_response = openai_client.chat.completions.create(
         model=os.environ.get("OPENAI_MODEL", "gpt-4.1"),
         messages=[
             {
                 "role": "system",
-                "content": "You are an expert at creating comprehensive summaries from video transcripts based on extraction plans.",
+                "content": "You are a diligent student who extracts content from transcripts based on teacher guidance. You remove redundancy and duplicates but preserve all actual content without summarizing.",
             },
-            {"role": "user", "content": summary_prompt},
+            {"role": "user", "content": student_prompt},
         ],
         temperature=0.7,
     )
 
-    return summary_response.choices[0].message.content
+    return student_response.choices[0].message.content
 
 
-def generate_audio_script(summary: str, openai_client: OpenAI) -> str:
+def teacher_student_extraction(transcript_text: str, openai_client: OpenAI, max_iterations: int = 3) -> str:
     """
-    Generate an audio script from the summary.
+    Teacher-Student Pattern: Iterative process where teacher guides extraction and student extracts.
+    Continues until all main topics are covered.
+
+    Args:
+        transcript_text: The full transcript text
+        openai_client: Initialized OpenAI client
+        max_iterations: Maximum number of teacher-student iterations (default: 3)
+
+    Returns:
+        Final extracted content with redundancy removed
+    """
+    extracted_content = ""
+
+    # First iteration: Teacher analyzes and provides initial guidance
+    teacher_result = teacher_analyze_transcript(transcript_text, openai_client, extracted_content="")
+    extracted_content = student_extract_content(transcript_text, teacher_result["guidance"], openai_client)
+
+    # Iterative refinement: Teacher reviews and guides what's missing
+    for iteration in range(1, max_iterations):
+        teacher_result = teacher_analyze_transcript(transcript_text, openai_client, extracted_content)
+
+        # Check if teacher indicates we're done (all topics covered)
+        guidance_lower = teacher_result["guidance"].lower()
+        completion_indicators = [
+            "all topics are covered",  # Explicit statement we ask for
+            "no missing topics",
+            "all main topics",
+            "comprehensive coverage",
+            "complete coverage",
+            "nothing more to extract",
+            "all important content",
+            "no important content is missing",
+        ]
+
+        # Check if teacher explicitly states completion (especially at the beginning)
+        if "all topics are covered" in guidance_lower[:200].lower():  # Check first 200 chars for explicit statement
+            break
+        elif any(indicator in guidance_lower for indicator in completion_indicators[1:]):  # Check other indicators
+            break
+
+        # Student extracts additional content based on teacher's feedback
+        additional_content = student_extract_content(transcript_text, teacher_result["guidance"], openai_client)
+
+        # Merge the additional content with existing content
+        # Use teacher to help merge and remove any new redundancy
+        merge_prompt = f"""Merge the following extracted content pieces, removing any redundancy:
+
+Existing Extracted Content:
+{extracted_content}
+
+Additional Extracted Content:
+{additional_content}
+
+Please merge them by:
+1. Combining content on the same topics
+2. Removing any redundancy between the two pieces
+3. Ensuring all main topics are covered
+4. Keeping actual content (not summarizing)
+5. Organizing by main topics
+
+Return the merged content."""
+
+        merge_response = openai_client.chat.completions.create(
+            model=os.environ.get("OPENAI_MODEL", "gpt-4.1"),
+            messages=[
+                {
+                    "role": "system",
+                    "content": "You merge extracted content pieces, removing redundancy while preserving all actual content.",
+                },
+                {"role": "user", "content": merge_prompt},
+            ],
+            temperature=0.7,
+        )
+
+        extracted_content = merge_response.choices[0].message.content
+
+    return extracted_content
+
+
+def generate_audio_script(extracted_content: str, openai_client: OpenAI) -> str:
+    """
+    Generate an audio script from the extracted content.
     Creates a script that is clear, engaging, and suitable for text-to-speech.
 
     Args:
-        summary: The generated summary
+        extracted_content: The extracted content (redundancy removed, not summarized)
         openai_client: Initialized OpenAI client
 
     Returns:
         The audio script as a string
     """
-    audio_script_prompt = f"""Based on the following summary, create an audio script that is clear, engaging, and suitable for text-to-speech.
+    audio_script_prompt = f"""Based on the following extracted content, create an audio script that is clear, engaging, and suitable for text-to-speech.
         
-Summary:
-{summary}
+Extracted Content:
+{extracted_content}
 
-Please create an audio script that flows naturally when spoken."""
+Please create an audio script that:
+- Flows naturally when spoken
+- Maintains all the important information
+- Is engaging and clear
+- Is suitable for text-to-speech conversion
+- Do not include any other text than the audio script.
+- Add this text at the beginning of the audio script: "You are listening this on youtube-summed.com."
+- Add this text at the end of the audio script: "Thank you for listening. You can find more videos like this at youtube-summed.com."
+"""
 
     audio_script_response = openai_client.chat.completions.create(
-        model=os.environ.get("OPENAI_MODEL", "gpt-4"),
+        model=os.environ.get("OPENAI_MODEL", "gpt-4.1"),
         messages=[
-            {"role": "system", "content": "You are an expert at creating audio scripts from summaries."},
+            {"role": "system", "content": "You are an expert at creating audio scripts from extracted content."},
             {"role": "user", "content": audio_script_prompt},
         ],
         temperature=0.7,

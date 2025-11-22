@@ -12,7 +12,7 @@ from supabase import create_client, Client
 from pydub import AudioSegment
 import shutil
 from dotenv import load_dotenv
-from helper import generate_extraction_plan, generate_summary, generate_audio_script
+from helper import teacher_student_extraction, generate_audio_script
 
 # Suppress Celery root user warning for containerized environments (Railway, Docker, etc.)
 # In containerized environments, running as root is common and acceptable
@@ -196,14 +196,16 @@ def process_video_transcript(id: str, video_id: str):
 
         openai_client = OpenAI(api_key=openai_api_key)
 
-        # Step 1: Generate extraction plan
-        extraction_plan = generate_extraction_plan(transcript_text, openai_client)
+        try:
+            # Use teacher-student pattern to extract content (removes redundancy, doesn't summarize)
+            extracted_content = teacher_student_extraction(transcript_text, openai_client)
 
-        # Step 2: Generate summary based on the extraction plan
-        summary = generate_summary(transcript_text, extraction_plan, openai_client)
-
-        # Generate audio script from summary
-        audio_script = generate_audio_script(summary, openai_client)
+            # Generate audio script from extracted content
+            audio_script = generate_audio_script(extracted_content, openai_client)
+        except Exception as e:
+            ## Update status in database to failed
+            supabase.table(table_name).update({"status": "failed", "error": str(e)}).eq("id", id).execute()
+            raise Exception(f"Failed to extract content: {str(e)}")
 
         # Generate audio from script
         max_chunk_size = int(os.environ.get("TTS_MAX_CHUNK_SIZE", "4000"))
@@ -282,7 +284,7 @@ def process_video_transcript(id: str, video_id: str):
             record_data = {
                 "id": id,
                 "audio_transcript": transcript_text,
-                "summary": summary,
+                "summary": extracted_content,  # This is now the extracted content (redundancy removed)
                 "summary_audio_script": audio_script,
                 "audio_summary_url": audio_url,
                 "status": "completed",
@@ -296,7 +298,7 @@ def process_video_transcript(id: str, video_id: str):
             else:
                 supabase.table(table_name).insert(record_data).execute()
 
-            return {"success": True, "id": id, "audio_url": audio_url, "summary": summary}
+            return {"success": True, "id": id, "audio_url": audio_url, "summary": extracted_content}
 
         finally:
             # Clean up temporary file
