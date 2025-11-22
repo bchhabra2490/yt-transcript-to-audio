@@ -2,6 +2,7 @@ import os
 import json
 import tempfile
 import re
+import warnings
 from typing import Dict, Any, Optional
 from flask import Flask, request, jsonify
 from celery import Celery
@@ -12,6 +13,13 @@ from pydub import AudioSegment
 import shutil
 from dotenv import load_dotenv
 from helper import generate_extraction_plan, generate_summary, generate_audio_script
+
+# Suppress Celery root user warning for containerized environments (Railway, Docker, etc.)
+# In containerized environments, running as root is common and acceptable
+warnings.filterwarnings("ignore", message=".*superuser privileges.*")
+warnings.filterwarnings("ignore", message=".*running the worker with superuser.*")
+warnings.filterwarnings("ignore", message=".*You're running the worker with superuser.*")
+warnings.filterwarnings("ignore", category=UserWarning, module="celery.platforms")
 
 
 load_dotenv()
@@ -41,6 +49,11 @@ celery.conf.accept_content = ["json"]
 celery.conf.result_serializer = "json"
 celery.conf.timezone = "UTC"
 celery.conf.enable_utc = True
+
+# Suppress root user warning for containerized environments (Railway, Docker, etc.)
+# In containerized environments, running as root is common and acceptable
+celery.conf.worker_hijack_root_logger = False
+celery.conf.worker_disable_rate_limits = True
 
 
 def setup_ffmpeg_for_pydub():
